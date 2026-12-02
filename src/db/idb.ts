@@ -118,5 +118,7 @@ export async function purgeScenarioRecords(): Promise<void> {
   await Promise.all([
     deleteProject('scn-cross-switch-level').catch(() => undefined),
     deleteSession('scn-cross-switch-level').catch(() => undefined),
+    deleteProject('scn-interlocking-level').catch(() => undefined),
+    deleteSession('scn-interlocking-level').catch(() => undefined),
   ]);
 }

@@ -87,17 +87,17 @@ describe('App React 运行时冒烟', () => {
     expect(buttonByText('撤销')?.disabled).toBe(true);
   }, 30000);
 
-  it('场景自检弹窗在浏览器环境跑完 6 个场景且全部通过', async () => {
+  it('场景自检弹窗在浏览器环境跑完 10 个场景且全部通过', async () => {
     await act(async () => {
       root.render(<App />);
       await sleep(100);
     });
     await clickButton('场景自检');
-    await waitForText('6/6 场景通过', 20000);
+    await waitForText('10/10 场景通过', 20000);
     const summary = document.querySelector('.check-summary')?.textContent ?? '';
-    expect(summary).toContain('6/6 场景通过');
-    // 六个场景卡片都渲染了断言
-    expect(document.querySelectorAll('.check-card').length).toBe(6);
+    expect(summary).toContain('10/10 场景通过');
+    // 十个场景卡片都渲染了断言
+    expect(document.querySelectorAll('.check-card').length).toBe(10);
     expect(document.querySelectorAll('.assert-row.fail').length).toBe(0);
     // 关闭弹窗
     await act(async () => {
@@ -126,5 +126,43 @@ describe('App React 运行时冒烟', () => {
     expect(document.body.textContent).toContain('作者诊断');
     // 保存工程按钮存在
     expect(buttonByText('保存工程')).toBeTruthy();
+  }, 30000);
+
+  it('进路联锁：打开联锁关后可申请进路并看到锁角标与段状态', async () => {
+    await act(async () => {
+      root.render(<App />);
+      await sleep(120);
+    });
+    await clickButton('工程库');
+    await waitForText('进路联锁 · 两机车共用道岔', 5000);
+    // 在工程库中点该关卡的「试玩」
+    const cards = [...document.querySelectorAll('.lib-card')];
+    const target = cards.find((c) => (c.textContent ?? '').includes('进路联锁'))!;
+    const playBtn = target.querySelector('button') as HTMLButtonElement;
+    await act(async () => {
+      playBtn.click();
+      await sleep(80);
+    });
+    // 联锁面板渲染出 R1/R2
+    await waitForText('进路联锁（先排进路再放行）', 5000);
+    expect(document.body.textContent).toContain('R1 长列东行穿岔');
+    expect(document.body.textContent).toContain('R2 乙机北支南下');
+
+    // 选中甲机车后申请 R1 分段释放
+    const applyBtn = [...document.querySelectorAll('button')].find((b) =>
+      (b.textContent ?? '').includes('申请（分段释放）'),
+    ) as HTMLButtonElement;
+    expect(applyBtn).toBeTruthy();
+    await act(async () => {
+      applyBtn.click();
+      await sleep(60);
+    });
+    // 出现段状态芯片与棋盘锁角标
+    await waitForText('分段锁', 3000);
+    expect(document.body.textContent).toContain('持锁');
+    expect(document.querySelectorAll('.seg-chip.held').length).toBeGreaterThan(0);
+    // 棋盘上至少渲染一个「锁」角标
+    const svgText = [...document.querySelectorAll('svg text')].map((t) => t.textContent).join('');
+    expect(svgText).toContain('锁');
   }, 30000);
 });

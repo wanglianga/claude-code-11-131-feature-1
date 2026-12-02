@@ -3,7 +3,9 @@
 一个用 **React 18 + TypeScript + SVG + IndexedDB** 实现的浏览器调车轨道创作 / 调车试玩应用。
 玩家把不同颜色的货车送到指定股道并按读序停好；关卡作者可以画离散轨道、布置机车与货车、
 操纵道岔、挂接脱钩、撤销重做、把工程保存进 IndexedDB，并通过内置的「场景自检」看出
-**哪一次挂接 / 哪一次裁决造成了堵路**。
+**哪一次挂接 / 哪一次裁决造成了堵路**。试玩模式还提供**进路联锁**：两台机车共用一组道岔时
+先排进路再放行，原子申请同时设岔与授予车串通行，支持整路锁与按尾车清出的分段释放，
+倒退回已释放段须重新申请，挂/脱钩改变车串身份进入待重核。
 
 > 本应用是抽象的网格调车谜题，**不模拟真实铁路安全规程**。
 
@@ -20,7 +22,7 @@ npm install          # 仓库自带 .npmrc，默认使用 https://registry.npmmi
 npm run dev          # 开发服务器：http://localhost:5173
 npm run build        # 类型检查 + 生产构建到 dist/
 npm run preview      # 托管生产构建：http://localhost:4173
-npm test             # 运行全部 Vitest（引擎 13 个用例 + React 冒烟 3 个用例）
+npm test             # 运行全部 Vitest（引擎 19 个用例 + React 冒烟 4 个用例）
 npm run typecheck    # 仅 TypeScript 类型检查
 ```
 
@@ -49,10 +51,11 @@ IndexedDB（库名 `rail-yard-shunting-studio`），不存在测试账号或密�
 
 | 入口 | 内容 |
 | --- | --- |
-| 顶栏「📚 工程库」 | 5 个内置关卡 + 你保存的 IndexedDB 工程；可试玩 / 编辑 / 删除 / 新建空白工程 |
+| 顶栏「📚 工程库」 | 6 个内置关卡 + 你保存的 IndexedDB 工程；可试玩 / 编辑 / 删除 / 新建空白工程 |
 | 默认打开的「装车作业 · 三色货车入线」 | **自带可完成的装车关卡**，右侧「▶ 播放解法」可播放已验证的 21 步脚本 |
-| 顶栏「🧪 场景自检」 | 浏览器内真实运行 6 组带断言的可执行例子（共 73 项断言），含 IndexedDB 跨岔保存 |
-| `npm test` | 同一套场景剧本的 Vitest 自动化验证（16 个测试全部通过） |
+| 内置关卡「进路联锁 · 两机车共用道岔」 | 两条进路 R1/R2 共用道岔 SW(6,6)：右侧「进路联锁」面板可申请/取消、查看占用者持锁者与段清出，棋盘以彩色描边和「锁/清/核/停」角标渲染 |
+| 顶栏「🧪 场景自检」 | 浏览器内真实运行 10 组带断言的可执行例子（共 134 项断言），含 IndexedDB 跨岔保存与 4 组进路联锁剧本 |
+| `npm test` | 同一套场景剧本的 Vitest 自动化验证（23 个测试全部通过） |
 | 内置关卡「场景实验 · 三车入岔与切岔倒回」 | 可手动复现题目指定的完整道岔叙事 |
 
 ---
@@ -63,6 +66,7 @@ IndexedDB（库名 `rail-yard-shunting-studio`），不存在测试账号或密�
 | --- | --- |
 | **装车作业 · 三色货车入线**（`builtin-loading-yard`） | 完整可解：机车东行→SW1 切北岔→挂接红/蓝/绿静止车链→首端拉出西股→SW1 切回东直→东行至 SW2 前切南岔→三节车按 **红→蓝→绿** 读序进入 `(9,6)(9,7)(9,8)`→脱开机车→终点判定成功。附带 21 步 `solution` 脚本，测试与「播放解法」均回放验证 |
 | **场景实验 · 三车入岔与切岔倒回**（`builtin-switch-scenario`） | 4 节车列（机车+3 货车）5 步入北岔、道岔清空后切 A（东直）、倒回第 1 步机车进入道岔、第 2 步因入口为未选北支被 `SWITCH_INCOMPATIBLE` 拒绝且整列冻结、占用道岔时切岔被 `SWITCH_OCCUPIED` 拒绝、脱离后切回 B、5 步精确回到初始布局。自检含 **46 项断言**（逐步位置表、4 车全迁移、动画覆盖、拒绝无动画、seq/日志更新） |
+| **进路联锁 · 两机车共用道岔**（`builtin-interlocking`） | 长列 R1（机车+3 货车）东行穿共用道岔 SW(6,6)、乙机 R2 从北支线南下只需入口岔；两进路在 SW 与相邻资源冲突。覆盖：原子申请（同时设岔+授权，失败无半条锁）、整路锁 vs 分段释放、长列已清入口岔但尾车仍在出口段时第二列的**可获准时刻与保留锁集合**、倒退入已释放段拒绝、交叉进路请求序、回执撤销失效、挂脱待重核、无机车分离车不授权、存档往返一致 |
 | **示例 · 撞占用格**（`builtin-ex-collision`） | 目标格被红车占用 → `OCCUPIED`，定位 `cell-4-1` 与占用车辆，双方位置不变 |
 | **示例 · 脱空钩**（`builtin-ex-empty-hook`） | 对不存在连接脱钩 → `NO_LINK`；真实脱钩后两链分裂；重复脱钩仍 `NO_LINK` |
 | **示例 · 两机车挂接**（`builtin-ex-two-loco`） | 相邻两台机车挂接 → `TWO_LOCOMOTIVES`，不建连接，detail 归因两台机车 id |
@@ -87,6 +91,20 @@ IndexedDB（库名 `rail-yard-shunting-studio`），不存在测试账号或密�
 - `Ctrl/⌘+Z` 撤销试玩动作，`Ctrl/⌘+Shift+Z`（或 `Ctrl/⌘+Y`）重做；「↺ 重置」回到关卡初始布局。
 - 「▶ 播放解法」逐步播放关卡自带脚本（每步 300ms 间隔，动画只播放已裁决成功的步骤）；
   「💾 存进度 / 📂 读存档」手动读写 IndexedDB session（另有 900ms 防抖自动保存）。
+
+#### 进路联锁（仅含进路定义的关卡，如「进路联锁 · 两机车共用道岔」）
+
+- 右侧「进路联锁」卡片列出每条进路的**入口、连续格路径、要求岔位、冲突资源与资源段**；
+  先在棋盘上点选一台机车（或其所在车串），再点「申请（分段释放）」或「申请（整路锁）」。
+- 申请为**原子裁决**：路径格未被他车占用（本车串允许停在入口及其连续前缀）、要求道岔可扳、
+  冲突资源未锁时，才同时扳定道岔、建立资源锁并授予该**车串身份**通行；任一不满足整体失败，
+  不会扳岔也不会留半条锁，失败原因在卡片与日志中逐格列出。
+- 棋盘渲染：进路路径用彩色描边，授权格角标「锁」、已清出段「清」、待重核「核」、取消挂起「停」；
+  点开卡片可逐格查看**谁占用、谁持锁、哪个段已清及阻塞原因**。
+- 释放协议：**整路锁**把全部道岔锁到列车完全离开；**分段释放**以整串最后一车清出为准逐段放锁，
+  后车可更早申请。取消未进入的进路直接释放；已进入的取消仅停止推进，锁保持至清出或重新申请。
+- 倒退回已清出段、无进路侵入他锁资源、待重核/挂起状态下推进都会被引擎拒绝（`ROUTE_*` 错误码）；
+  挂接/脱钩改变车串身份后授权进入待重核，分离出的无机车货车链不会获得通行权。
 
 ### 编辑创作模式（🛠️ 编辑创作）
 
@@ -132,6 +150,19 @@ IndexedDB（库名 `rail-yard-shunting-studio`），不存在测试账号或密�
 - **切岔锁**：道岔格上存在任一车辆即拒绝（`SWITCH_OCCUPIED`）；切岔只改道岔 `choice`，
   绝不重算已有车串的占格序列——已占据路径保持原样，倒行是否可行只在最前端所在格按
   当时岔位裁决。
+- **进路联锁**（`engine/routes.ts`，运行态 `GameState.routeGrants`）：
+  - 进路 `RouteSpec` 含入口、连续格路径（`validateRouteSpec` 校验不重复格、相邻接通、资源覆盖、段划分完整）、
+    要求岔位与冲突资源；`planRouteRequest` 做**原子申请**——他车占用路径、道岔被占/被锁、资源他锁任一成立即整体失败，
+    成功才一次性扳岔并生成 `RouteGrant`（绑定申请时刻的车串身份快照与回执序号）。
+  - 移动经 `guardMoveWithTarget` 追加联锁守卫：通用资源锁挡住任何车串侵限；首次进入只能走入口格；
+    已清出段只可能在车串后方，进入它即倒退，返回 `ROUTE_ENTRY_MISMATCH` 要求重新申请；
+    待重核 `ROUTE_RECHECK_PENDING`、取消挂起 `ROUTE_HALTED` 同样停推。
+  - 释放：整路锁只有一个资源段；分段释放 `refreshGrantsAfterMove` 在每次移动后按**整串最后一车**
+    清出（段曾进入且当前整串无车占用）逐段置 `cleared` 放锁，整串完全离开路径才移除授权。
+  - 取消 `cancelGrant`：未真正进入（`entered=false`，基线占格不算进入）直接释放；已进入仅置 `halted`。
+  - 挂接 `markRecheckOnCouple` / 脱钩 `handleUncouple` 改变车串身份 → 机车侧授权待重核，
+    无机车分离链的授权撤销；`inspectRoute` 给出逐格占用/持锁/段清出/阻塞原因。
+  - 旧版本 IndexedDB session 缺联锁字段时由 `ensureRouteState` 补齐，重开后占用、锁、岔位与可执行动作相符。
 - **挂接** `checkCouple`：两车须存在且属不同链、所选车为链端、两格相邻且端口接通、
   合并后机车数 ≤ 1（否则 `TWO_LOCOMOTIVES`）；同链连接拒绝（防环）。脱钩按 `linkId`
   或车辆对查找，找不到即 `NO_LINK`（脱空钩）。
@@ -151,24 +182,26 @@ IndexedDB（库名 `rail-yard-shunting-studio`），不存在测试账号或密�
 ├── vite.config.ts        # React 插件 + Vitest 配置（node / jsdom 双环境）
 ├── package.json / .npmrc / package-lock.json
 ├── test/
-│   ├── engine.test.ts    # 13 个引擎/持久化测试（含全部强制例子与装车解法）
-│   └── app.smoke.test.tsx# 3 个 jsdom + React 真实挂载冒烟（含自检弹窗 6/6）
+│   ├── engine.test.ts    # 19 个引擎/持久化/进路联锁测试（含全部强制例子与装车解法）
+│   └── app.smoke.test.tsx# 4 个 jsdom + React 真实挂载冒烟（含自检弹窗 10/10 与联锁申请）
 └── src/
     ├── main.tsx / App.tsx / styles.css
     ├── engine/
-    │   ├── types.ts      # 领域类型（格/车/连接/关卡/状态/动作/拒绝码）
+    │   ├── types.ts      # 领域类型（格/车/连接/关卡/状态/动作/拒绝码/进路 RouteSpec/RouteGrant）
     │   ├── grid.ts       # 端口几何、相邻连接、道岔出口裁决、形态预设
     │   ├── chains.ts     # 无环有序链推导
     │   ├── goals.ts      # 目标读序逐格判定与差异
-    │   ├── engine.ts     # createGame / planMove / dispatch / 挂接校验
-    │   ├── seed.ts       # 5 个内置关卡（含装车关 21 步解法）
-    │   └── scenarios.ts  # 6 组可执行断言场景（测试与 UI 自检共用）
+    │   ├── engine.ts     # createGame / planMove / dispatch / 挂接校验 / 进路派发
+    │   ├── routes.ts     # 进路联锁：原子申请、资源锁、整路/分段释放、取消、挂脱重核、检查视图
+    │   ├── seed.ts       # 6 个内置关卡（含进路联锁关与装车关 21 步解法）
+    │   └── scenarios.ts  # 10 组可执行断言场景（测试与 UI 自检共用）
     ├── db/idb.ts         # IndexedDB 封装
     ├── editor/ops.ts     # 编辑器不可变变更与作者诊断
-    ├── state/studio.ts   # useStudio：状态、历史栈、交互、演示播放、持久化
+    ├── state/studio.ts   # useStudio：状态、历史栈、交互、演示播放、持久化、进路申请/取消
     └── components/
-        ├── Board.tsx     # SVG 棋盘（轨道/道岔/车辆/挂钩/标记/动画/指针）
-        ├── PlayPanel.tsx # 车串、方向裁决、道岔、错误、终点差异
+        ├── Board.tsx     # SVG 棋盘（轨道/道岔/车辆/挂钩/进路锁高亮/标记/动画/指针）
+        ├── RoutePanel.tsx# 进路联锁面板（申请/取消/段状态/逐格占用持锁检查）
+        ├── PlayPanel.tsx # 车串、方向裁决、进路、道岔、错误、终点差异
         ├── EditorPanel.tsx # 工具、属性、目标编辑、工程信息、诊断
         ├── LogPanel.tsx  # 挂接归因与裁决日志
         └── Modals.tsx    # 工程库 / 场景自检 / 规则说明
@@ -180,13 +213,13 @@ IndexedDB（库名 `rail-yard-shunting-studio`），不存在测试账号或密�
 
 | 验证 | 命令 | 结果 |
 | --- | --- | --- |
-| 依赖安装 | `npm install`（npmmirror，Node 22.14 / npm 10.9） | 成功，99+59 包，生成 lockfile v3（resolved 全部为 npmmirror） |
-| 类型检查 | `npx tsc --noEmit` | 0 error |
-| 生产构建 | `npm run build` | 成功：`dist/index.html` + CSS 20.7 kB + JS 227.7 kB（gzip 77.7 kB） |
-| 自动化测试 | `npx vitest run` | **2 文件 / 16 测试全部通过**；场景目录输出 6 场景 PASS，断言数 46+5+5+4+8+5 = **73 项全过** |
-| React 运行时冒烟 | `test/app.smoke.test.tsx`（jsdom + fake-indexeddb，真实挂载 App） | 3 项通过：初始渲染与 H 推进/撤销坐标变化；自检弹窗在浏览器环境跑出 `6/6 场景通过 · 73/73 断言`；工程库 5 张内置卡与编辑工具 10 项 |
-| 预览 HTTP 冒烟 | `npm run preview` + `curl` | `/` 200、哈希 JS 资产 200（237,761 字节）、SPA 回退路由 200 |
-| Docker 构建 | — | **未执行**：本验证容器无 docker 二进制与 daemon；配置文件已交付，需在带 Docker 的环境运行 `docker compose up --build` |
+| 依赖安装 | `npm ci`（npmmirror，Node 22.14 / npm 10.9；容器内用可写缓存目录 `npm_config_cache=/tmp/npm-cache`） | 成功，added 158 packages，沿用 lockfile v3（resolved 全部指向 npmmirror） |
+| 类型检查 | `tsc --noEmit` | 0 error |
+| 生产构建 | `vite build` | 成功：`dist/index.html` + CSS 21.98 kB + JS 260.09 kB（gzip 90.20 kB），48 模块 |
+| 自动化测试 | `vitest run` | **2 文件 / 23 测试全部通过**；场景目录输出 10 场景 PASS，断言数 46+5+5+4+8+5+33+17+6+5 = **134 项全过**（其中进路联锁 4 场景共 61 项） |
+| React 运行时冒烟 | `test/app.smoke.test.tsx`（jsdom + fake-indexeddb，真实挂载 App） | 4 项通过：初始渲染与 H 推进/撤销坐标变化；自检弹窗在浏览器环境跑出 `10/10 场景通过 · 134/134 断言`；工程库 6 张内置卡与编辑工具 10 项；联锁关申请进路后段状态芯片与棋盘「锁」角标渲染 |
+| 预览 HTTP 冒烟 | `vite preview` + `curl` | `/` 200、哈希 JS 资产 200（260.09 kB）、SPA 回退路由 200 |
+| Docker 构建 | — | **未执行**：本验证容器无 docker 二进制与 daemon；Dockerfile / docker-compose.yml / nginx.conf 已交付且未改动，需在带 Docker 的环境运行 `docker compose up --build` |
 
 复现全部自动化验证：
 

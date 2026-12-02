@@ -383,3 +383,36 @@ label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; colo
   .lib-card { flex-direction: column; }
   .tool-grid { grid-template-columns: repeat(5, 1fr); }
 }
+
+/* ---------------- 进路联锁 ---------------- */
+.tag-gray { color: #cbd5e1; border-color: rgba(148,163,184,.45); background: rgba(148,163,184,.12); }
+.tag-amber { color: #fcd34d; border-color: rgba(245,158,11,.55); background: rgba(245,158,11,.14); }
+
+.route-list { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+.route-card {
+  border: 1px solid var(--line);
+  border-left: 4px solid #38bdf8;
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: rgba(255,255,255,.03);
+}
+.route-head { cursor: pointer; display: flex; flex-direction: column; gap: 4px; }
+.route-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.route-dot { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
+.route-reqs { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.route-segments { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.seg-chip {
+  font-size: 11.5px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line);
+}
+.seg-chip.held { color: #93c5fd; border-color: rgba(59,130,246,.5); background: rgba(59,130,246,.12); }
+.seg-chip.cleared { color: #86efac; border-color: rgba(34,197,94,.5); background: rgba(34,197,94,.12); }
+
+.route-inspect { margin-top: 8px; border-top: 1px dashed var(--line); padding-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+.inspect-row {
+  display: grid; grid-template-columns: 78px 1fr 1fr auto; gap: 8px; align-items: center;
+  font-size: 12px; padding: 4px 6px; border-radius: 7px;
+}
+.inspect-row.locked { background: rgba(56,189,248,.08); }
+.inspect-coord { color: #cdd9f2; font-weight: 700; }
+.inspect-occ { color: #fca5a5; }
+.inspect-lock { color: #93c5fd; }

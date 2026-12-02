@@ -6,6 +6,7 @@ import {
   Dir,
   Level,
   Link,
+  RouteSpec,
   Vehicle,
 } from './types';
 import { cellCoordId } from './types';
@@ -124,6 +125,7 @@ export const LEVEL_LOADING: Level = {
       ],
     },
   ],
+  routes: [],
   solution: [
     { type: 'move', vehicleId: 'load-loco', end: 'head' }, // 1  L (1,5)->(2,5)
     { type: 'move', vehicleId: 'load-loco', end: 'head' }, // 2  ->(3,5)
@@ -196,6 +198,7 @@ export const LEVEL_SWITCH_SCENARIO: Level = {
     link('scn-lk-03', 'scn-w2', 'scn-w3'),
   ],
   goals: [],
+  routes: [],
 };
 
 // ====================================================================
@@ -220,6 +223,7 @@ export const LEVEL_EX_COLLISION: Level = {
   ],
   links: [],
   goals: [],
+  routes: [],
 };
 
 export const LEVEL_EX_HOOK: Level = {
@@ -240,6 +244,7 @@ export const LEVEL_EX_HOOK: Level = {
   ],
   links: [link('hook-link-1', 'hook-a', 'hook-b')],
   goals: [],
+  routes: [],
 };
 
 export const LEVEL_EX_TWO_LOCO: Level = {
@@ -260,11 +265,113 @@ export const LEVEL_EX_TWO_LOCO: Level = {
   ],
   links: [],
   goals: [],
+  routes: [],
+};
+
+// ====================================================================
+// 关卡 3：进路联锁（两台机车共用一组道岔；长列分段释放 + 交叉进路）
+//
+// 布局（y=6 为东西主线；SW 为共用道岔 (6,6)，西干 / 东直 A / 北岔 B）：
+//
+//   北支线（第二列车的入口岔方向）：(6,1挡)(6,2)(6,3)(6,4)(6,5) 汇入 SW(6,6)
+//   主线 y=6：(0,6)(1,6)(2,6)(3,6)(4,6)(5,6) SW(6,6) (7,6)(8,6)(9,6)(10,6)(11,6挡)
+//
+//   第一列（长列）：IL-L1 机车 + 3 货车，停在主线西侧 (2,6)(3,6)(4,6)(5,6)
+//   第二列：IL-L2 机车，停在北支线 (6,4)
+//
+// 进路 R1（长列东行穿过 SW 到东出口段）与 R2（第二列北支线南下只用到入口岔 SW）
+// 在道岔 SW 与相邻主线上形成冲突资源；自检剧本演示长列已清入口岔、尾车仍在出口段时
+// 第二列的可获准时刻与保留锁集合，以及倒退入已释放段被拒。
+// ====================================================================
+
+const IL_SW = 'cell-6-6';
+
+export const LEVEL_INTERLOCKING: Level = {
+  id: 'builtin-interlocking',
+  name: '进路联锁 · 两机车共用道岔',
+  author: '工坊内置',
+  description:
+    '两台机车共用道岔 SW(6,6)：先排进路再放行。长列 R1 东行穿岔、第二列 R2 从北支线南下只用入口岔。' +
+    '进路申请是原子的——路径格未被他车占用、岔位可设置、冲突资源未锁才同时设岔并授予指定车串通行，' +
+    '失败不留半条锁。支持整路锁与按尾车清出的分段释放（以整串最后一车为准）；倒退回已释放段须重新申请。' +
+    '打开「场景自检」可运行包含获准时刻、保留锁集合、倒退拒绝、交叉进路请求序、挂脱待重核与存档往返的断言剧本。',
+  width: 12,
+  height: 9,
+  tags: ['进路联锁', '道岔', '分段释放', '交叉进路', '挂脱重核'],
+  builtin: true,
+  createdAt: BASE_TS,
+  updatedAt: BASE_TS,
+  cells: [
+    // 主线 y=6，x=0..11（x=6 为道岔，x=11 为东端车挡）
+    ...Array.from({ length: 12 }, (_, x) => {
+      if (x === 6) return switchCell(6, 6, 3, 1, 0, 'A'); // 西干 W；A=东直 E；B=北岔 N
+      if (x === 11) return bufferCell(11, 6, 3);
+      return hCell(x, 6);
+    }),
+    // 北支线 x=6，y=1..5（y=1 为北端车挡）
+    vCell(6, 5),
+    vCell(6, 4),
+    vCell(6, 3),
+    vCell(6, 2),
+    bufferCell(6, 1, 2),
+  ],
+  vehicles: [
+    // 第一列：长列（机车 + 3 货车），主线西侧，朝东
+    vehicle('il-l1', 'loco', 'yellow', '甲机车', 2, 6, 1),
+    vehicle('il-w1', 'wagon', 'red', '甲红车', 3, 6, 1),
+    vehicle('il-w2', 'wagon', 'blue', '甲蓝车', 4, 6, 1),
+    vehicle('il-w3', 'wagon', 'green', '甲绿车', 5, 6, 1),
+    // 第二列：单机车，北支线，车头朝南（下行为进入道岔方向）
+    vehicle('il-l2', 'loco', 'cyan', '乙机车', 6, 4, 2),
+  ],
+  links: [
+    link('il-lk-1', 'il-l1', 'il-w1'),
+    link('il-lk-2', 'il-w1', 'il-w2'),
+    link('il-lk-3', 'il-w2', 'il-w3'),
+  ],
+  goals: [],
+  routes: [
+    {
+      id: 'il-r1-east',
+      name: 'R1 长列东行穿岔',
+      entryCellId: 'cell-2-6',
+      // 连续格路径，不重复；从长列入口一直到东出口段
+      path: [
+        'cell-2-6', 'cell-3-6', 'cell-4-6', 'cell-5-6',
+        IL_SW, 'cell-7-6', 'cell-8-6', 'cell-9-6', 'cell-10-6',
+      ],
+      switchReqs: [{ cellId: IL_SW, choice: 'A' }], // 东直
+      resources: [
+        'cell-2-6', 'cell-3-6', 'cell-4-6', 'cell-5-6',
+        IL_SW, 'cell-7-6', 'cell-8-6', 'cell-9-6', 'cell-10-6',
+      ],
+      // 分段：入口段（道岔以西）、道岔段、东出口段；尾车清出一段即放一段
+      segments: [
+        ['cell-2-6', 'cell-3-6', 'cell-4-6', 'cell-5-6'],
+        [IL_SW],
+        ['cell-7-6', 'cell-8-6', 'cell-9-6', 'cell-10-6'],
+      ],
+    },
+    {
+      id: 'il-r2-south',
+      name: 'R2 乙机北支南下',
+      entryCellId: 'cell-6-4',
+      // 第二列只需入口岔：B 岔位接通西干↔北支，从北支 N 进入经 (6,5) 到共用道岔 SW
+      path: ['cell-6-4', 'cell-6-5', IL_SW],
+      switchReqs: [{ cellId: IL_SW, choice: 'B' }], // 北岔（干W ↔ 北支N）
+      resources: ['cell-6-4', 'cell-6-5', IL_SW],
+      segments: [
+        ['cell-6-4', 'cell-6-5'],
+        [IL_SW],
+      ],
+    },
+  ],
 };
 
 export const BUILTIN_LEVELS: Level[] = [
   LEVEL_LOADING,
   LEVEL_SWITCH_SCENARIO,
+  LEVEL_INTERLOCKING,
   LEVEL_EX_COLLISION,
   LEVEL_EX_HOOK,
   LEVEL_EX_TWO_LOCO,
@@ -283,6 +390,7 @@ export function createBlankLevel(name: string): Level {
     vehicles: [],
     links: [],
     goals: [],
+    routes: [],
     tags: ['自定义'],
     createdAt: ts,
     updatedAt: ts,

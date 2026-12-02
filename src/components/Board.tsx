@@ -85,6 +85,26 @@ export function Board({ s }: { s: Studio }) {
   const selectedChain: Chain | null =
     s.selection.kind === 'vehicle' && s.selection.id ? graph.chainOf.get(s.selection.id) ?? null : null;
 
+  // 进路联锁可视化：每格关联的进路装饰（授权态/段清出/待重核）
+  const ROUTE_HUES = ['#38bdf8', '#f472b6', '#a78bfa', '#34d399', '#fbbf24', '#fb923c'];
+  const routeDecor = useMemo(() => {
+    const m = new Map<string, Array<{ color: string; state: string; routeId: string; cleared: boolean }>>();
+    const specs = level.routes ?? [];
+    specs.forEach((spec, idx) => {
+      const color = ROUTE_HUES[idx % ROUTE_HUES.length];
+      const grant = game?.routeGrants.find((g) => g.routeId === spec.id) ?? null;
+      spec.path.forEach((cid) => {
+        const segIdx = grant ? grant.segments.findIndex((seg) => seg.includes(cid)) : -1;
+        const cleared = grant ? segIdx >= 0 && grant.segmentStatus[segIdx] === 'cleared' : false;
+        const state = grant ? (grant.recheck ? 'recheck' : grant.halted ? 'halted' : 'held') : 'spec';
+        const arr = m.get(cid) ?? [];
+        arr.push({ color, state, routeId: spec.id, cleared });
+        m.set(cid, arr);
+      });
+    });
+    return m;
+  }, [level.routes, game]);
+
   const anim = game?.lastMove ?? null;
   const prog = useAnimProgress(anim?.seq);
 
@@ -447,6 +467,30 @@ export function Board({ s }: { s: Studio }) {
             }}
           >
             <rect x={-HALF} y={-HALF} width={CELL} height={CELL} fill="transparent" />
+            {routeDecor.get(c.id)?.map((d) => (
+              <g key={`route-${d.routeId}`} pointerEvents="none">
+                <rect
+                  x={-HALF + 5}
+                  y={-HALF + 5}
+                  width={CELL - 10}
+                  height={CELL - 10}
+                  rx={12}
+                  fill={d.state === 'spec' ? 'transparent' : d.cleared ? 'rgba(148,163,184,0.06)' : `${d.color}22`}
+                  stroke={d.state === 'spec' ? d.color : d.cleared ? '#94a3b8' : d.color}
+                  strokeWidth={d.state === 'spec' ? 1.6 : 2.6}
+                  strokeDasharray={d.state === 'spec' ? '7 6' : d.cleared ? '3 5' : undefined}
+                  opacity={d.state === 'recheck' ? 0.75 : 1}
+                />
+                {d.state !== 'spec' && (
+                  <g transform={`translate(${HALF - 15} ${-HALF + 15})`}>
+                    <circle r={9} fill={d.cleared ? '#64748b' : d.state === 'recheck' ? '#d97706' : d.state === 'halted' ? '#dc2626' : d.color} stroke="#0b1220" strokeWidth={1.4} />
+                    <text y={3.4} textAnchor="middle" fontSize={10} fontWeight={900} fill="#fff">
+                      {d.cleared ? '清' : d.state === 'recheck' ? '核' : d.state === 'halted' ? '停' : '锁'}
+                    </text>
+                  </g>
+                )}
+              </g>
+            ))}
             {renderTrackPaths(c)}
             {s.mode === 'edit' && s.selection.kind === 'cell' && s.selection.id === c.id && (
               <rect x={-HALF + 2} y={-HALF + 2} width={CELL - 4} height={CELL - 4} rx={10} fill="none" stroke="#38bdf8" strokeWidth={2.5} strokeDasharray="6 4" />

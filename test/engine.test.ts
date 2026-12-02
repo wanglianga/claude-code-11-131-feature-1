@@ -7,10 +7,13 @@ import {
   LEVEL_EX_COLLISION,
   LEVEL_EX_HOOK,
   LEVEL_EX_TWO_LOCO,
+  LEVEL_INTERLOCKING,
 } from '../src/engine/seed';
-import { createGame, dispatch, planMove } from '../src/engine/engine';
+import { createGame, dispatch, planMove, ensureRouteState } from '../src/engine/engine';
+import { GameState } from '../src/engine/types';
 import { evaluateGoals } from '../src/engine/goals';
 import { buildChainGraph } from '../src/engine/chains';
+import { inspectRoute, locksOnCell } from '../src/engine/routes';
 import * as idb from '../src/db/idb';
 
 describe('强制场景目录（与应用内自检同一套剧本）', () => {
@@ -212,5 +215,106 @@ describe('IndexedDB 持久化', () => {
     expect(list.some((l) => l.id === 'builtin-switch-scenario')).toBe(true);
     await idb.deleteProject('builtin-switch-scenario');
     await idb.deleteSession('builtin-switch-scenario');
+  });
+});
+
+describe('进路联锁（route interlocking）', () => {
+  const R1 = 'il-r1-east';
+  const R2 = 'il-r2-south';
+  const SW = 'cell-6-6';
+
+  it('原子申请同时设岔与授权，失败不留半条锁', () => {
+    let s = createGame(LEVEL_INTERLOCKING);
+    const res = dispatch(LEVEL_INTERLOCKING, s, { type: 'routeRequest', routeId: R1, vehicleId: 'il-l1', release: 'segmented' });
+    expect(res.ok).toBe(true);
+    s = res.state;
+    const sw = s.cells.find((c) => c.id === SW)!;
+    expect(sw.kind === 'switch' && sw.choice).toBe('A'); // 申请时扳到东直
+    expect(s.routeGrants).toHaveLength(1);
+    expect(s.routeGrants[0].chainSignature).toEqual(['il-l1', 'il-w1', 'il-w2', 'il-w3']);
+
+    // 竞争进路原子失败：授权数与岔位不变
+    const before = JSON.stringify(s.routeGrants.map((g) => [g.routeId, g.segmentStatus]));
+    const blocked = dispatch(LEVEL_INTERLOCKING, s, { type: 'routeRequest', routeId: R2, vehicleId: 'il-l2', release: 'segmented' });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.state.routeGrants).toHaveLength(1);
+    expect(JSON.stringify(blocked.state.routeGrants.map((g) => [g.routeId, g.segmentStatus]))).toBe(before);
+    expect((blocked.state.cells.find((c) => c.id === SW) as { choice: string }).choice).toBe('A');
+  });
+
+  it('整路锁：未清出全程前道岔始终锁定且禁止扳动', () => {
+    let s = createGame(LEVEL_INTERLOCKING);
+    s = dispatch(LEVEL_INTERLOCKING, s, { type: 'routeRequest', routeId: R1, vehicleId: 'il-l1', release: 'whole' }).state;
+    expect(s.routeGrants[0].segments).toHaveLength(1); // 整路只有一段
+    // 锁着的道岔禁止切换
+    const sw = dispatch(LEVEL_INTERLOCKING, s, { type: 'switch', cellId: SW });
+    expect(sw.ok).toBe(false);
+    expect(sw.rejection?.code).toBe('ROUTE_SWITCH_LOCKED');
+  });
+
+  it('分段释放按整串最后一车清出，倒回已释放段须重新申请', () => {
+    let s = createGame(LEVEL_INTERLOCKING);
+    s = dispatch(LEVEL_INTERLOCKING, s, { type: 'routeRequest', routeId: R1, vehicleId: 'il-l1', release: 'segmented' }).state;
+    // 4 次尾推后机车压 SW：入口段清、道岔段仍锁
+    for (let i = 0; i < 4; i++) s = dispatch(LEVEL_INTERLOCKING, s, { type: 'move', vehicleId: 'il-l1', end: 'tail' }).state;
+    const g = s.routeGrants[0];
+    expect(g.segmentStatus[0]).toBe('cleared');
+    expect(g.segmentStatus[1]).toBe('held');
+    expect(locksOnCell(s, SW).length).toBeGreaterThan(0);
+    // 第 5 次尾推清出 SW
+    s = dispatch(LEVEL_INTERLOCKING, s, { type: 'move', vehicleId: 'il-l1', end: 'tail' }).state;
+    expect(locksOnCell(s, SW)).toHaveLength(0);
+    // head 倒退冲击已清出的 SW 段被拒
+    const back = dispatch(LEVEL_INTERLOCKING, s, { type: 'move', vehicleId: 'il-l1', end: 'head' });
+    expect(back.ok).toBe(false);
+    expect(back.rejection?.code).toBe('ROUTE_ENTRY_MISMATCH');
+  });
+
+  it('取消语义：未进入直接释放，已进入仅挂起保持锁', () => {
+    let s = createGame(LEVEL_INTERLOCKING);
+    s = dispatch(LEVEL_INTERLOCKING, s, { type: 'routeRequest', routeId: R2, vehicleId: 'il-l2', release: 'segmented' }).state;
+    // 尚未移动进入（基线只在入口），取消直接释放
+    s = dispatch(LEVEL_INTERLOCKING, s, { type: 'routeCancel', routeId: R2 }).state;
+    expect(s.routeGrants).toHaveLength(0);
+
+    s = dispatch(LEVEL_INTERLOCKING, s, { type: 'routeRequest', routeId: R1, vehicleId: 'il-l1', release: 'segmented' }).state;
+    s = dispatch(LEVEL_INTERLOCKING, s, { type: 'move', vehicleId: 'il-l1', end: 'tail' }).state; // 真正进入
+    const entered = dispatch(LEVEL_INTERLOCKING, s, { type: 'routeCancel', routeId: R1 });
+    expect(entered.ok).toBe(true);
+    expect(entered.state.routeGrants[0].halted).toBe(true);
+    // 挂起后继续推进被拒
+    const move = dispatch(LEVEL_INTERLOCKING, entered.state, { type: 'move', vehicleId: 'il-l1', end: 'tail' });
+    expect(move.ok).toBe(false);
+    expect(move.rejection?.code).toBe('ROUTE_HALTED');
+  });
+
+  it('挂脱改变身份进入待重核，分离无机车货车不得授权；旧存档缺字段可兼容', () => {
+    let s = createGame(LEVEL_INTERLOCKING);
+    s = dispatch(LEVEL_INTERLOCKING, s, { type: 'routeRequest', routeId: R1, vehicleId: 'il-l1', release: 'segmented' }).state;
+    s = dispatch(LEVEL_INTERLOCKING, s, { type: 'uncouple', a: 'il-l1', b: 'il-w1' }).state;
+    expect(s.routeGrants[0].recheck?.reason).toBe('uncouple');
+    const blocked = dispatch(LEVEL_INTERLOCKING, s, { type: 'move', vehicleId: 'il-l1', end: 'tail' });
+    expect(blocked.rejection?.code).toBe('ROUTE_RECHECK_PENDING');
+
+    // 旧版本存档（无联锁字段）经 ensureRouteState 补齐后可继续裁决
+    const legacy = createGame(LEVEL_INTERLOCKING) as GameState;
+    delete (legacy as Partial<GameState>).routeGrants;
+    delete (legacy as Partial<GameState>).routeReceiptSeq;
+    const fixed = ensureRouteState(legacy);
+    expect(Array.isArray(fixed.routeGrants)).toBe(true);
+    expect(typeof fixed.routeReceiptSeq).toBe('number');
+    const ok = dispatch(LEVEL_INTERLOCKING, fixed, { type: 'move', vehicleId: 'il-l1', end: 'tail' });
+    expect(ok.ok).toBe(true);
+  });
+
+  it('检查视图给出占用者、持锁进路、段清出状态与阻塞原因', () => {
+    let s = createGame(LEVEL_INTERLOCKING);
+    s = dispatch(LEVEL_INTERLOCKING, s, { type: 'routeRequest', routeId: R1, vehicleId: 'il-l1', release: 'segmented' }).state;
+    const insp = inspectRoute(s, LEVEL_INTERLOCKING, R1)!;
+    expect(insp.cells.length).toBe(LEVEL_INTERLOCKING.routes[0].path.length);
+    const entry = insp.cells[0];
+    expect(entry.occupantVehicleIds).toContain('il-l1');
+    expect(entry.heldByRouteIds).toContain(R1);
+    expect(insp.grant?.routeId).toBe(R1);
   });
 });

@@ -23,6 +23,15 @@ import {
 import { buildChainGraph, Chain } from './chains';
 import { evaluateGoals } from './goals';
 import { DIR_LABEL, dirBetween, opposite } from './types';
+import {
+  cancelGrant,
+  guardMoveWithTarget,
+  guardSwitch,
+  handleUncouple,
+  markRecheckOnCouple,
+  planRouteRequest,
+  refreshGrantsAfterMove,
+} from './routes';
 
 let uidCounter = 0;
 export function uid(prefix: string): string {
@@ -49,7 +58,16 @@ export function createGame(level: Level): GameState {
     lastError: null,
     lastMove: null,
     won: false,
+    routeGrants: [],
+    routeReceiptSeq: 0,
   };
+}
+
+/** 兼容旧存档：补齐进路联锁运行态字段（老版本 IndexedDB session 没有这两项） */
+export function ensureRouteState(s: GameState): GameState {
+  if (!Array.isArray(s.routeGrants)) s.routeGrants = [];
+  if (typeof s.routeReceiptSeq !== 'number') s.routeReceiptSeq = 0;
+  return s;
 }
 
 export function actionLabel(a: Action): string {
@@ -62,6 +80,10 @@ export function actionLabel(a: Action): string {
       return '挂接';
     case 'uncouple':
       return '脱钩';
+    case 'routeRequest':
+      return a.release === 'whole' ? '申请进路（整路锁）' : '申请进路（分段释放）';
+    case 'routeCancel':
+      return '取消进路';
   }
 }
 
@@ -378,9 +400,26 @@ export function dispatch(level: Level, prev: GameState, action: Action): Dispatc
     return { state: s, ok: false, rejection };
   };
 
+  if (action.type === 'routeRequest') {
+    return dispatchRouteRequest(level, s, seq, action, reject);
+  }
+  if (action.type === 'routeCancel') {
+    return dispatchRouteCancel(s, seq, action, reject);
+  }
+
   if (action.type === 'move') {
     const plan = planMove(s, action.vehicleId, action.end);
     if (!plan.ok) return reject(plan);
+
+    // 进路联锁守卫：待重核/已挂起/入口不符/倒回已释放段/资源他锁均在提交前拒绝
+    const guard = guardMoveWithTarget(s, plan.chain, plan.targetCell.id);
+    if (!guard.allowed) {
+      return reject({
+        code: (guard.code as Rejection['code']) ?? 'ROUTE_NOT_AUTHORIZED',
+        message: guard.message ?? '进路联锁拒绝本次移动',
+        cellId: guard.cellId,
+      });
+    }
 
     for (const v of s.vehicles) {
       const cid = plan.newCellId.get(v.id);
@@ -392,6 +431,8 @@ export function dispatch(level: Level, prev: GameState, action: Action): Dispatc
       const sv = s.vehicles.find((v) => v.id === lead.id);
       if (sv && sv.kind === 'loco') sv.facing = plan.exitDir;
     }
+    // 进路维护：进入标记、按尾车清出的分段放锁、整串离开后整路释放
+    const releasedRoutes = refreshGrantsAfterMove(s);
     plan.anim.seq = seq;
     s.lastMove = plan.anim;
     s.lastError = null;
@@ -404,7 +445,8 @@ export function dispatch(level: Level, prev: GameState, action: Action): Dispatc
       message:
         `整列 ${plan.order.length} 节原子移动一格：最前 ${plan.lead.label} 经 ` +
         `${DIR_LABEL[plan.entryDir]}端入口、按当前岔位从${DIR_LABEL[plan.exitDir]}出口到 ` +
-        `(${target.x},${target.y})；全部目标格与相邻连接校验通过`,
+        `(${target.x},${target.y})；全部目标格与相邻连接校验通过` +
+        (releasedRoutes.length ? `；进路 ${releasedRoutes.join('、')} 整串已清出，授权与锁释放` : ''),
     });
     finishWin(level, s, seq);
     return { state: s, ok: true };
@@ -415,6 +457,15 @@ export function dispatch(level: Level, prev: GameState, action: Action): Dispatc
     if (!cell) return reject({ code: 'CELL_NOT_FOUND', message: `道岔格 ${action.cellId} 不存在` });
     if (cell.kind !== 'switch') {
       return reject({ code: 'NOT_SWITCH', message: `格 ${action.cellId} 不是道岔，无法操纵` });
+    }
+    // 进路联锁：被授权进路锁定的道岔在放锁前禁止扳动（两种释放协议都禁止占用岔切换）
+    const swGuard = guardSwitch(s, cell.id);
+    if (!swGuard.allowed) {
+      return reject({
+        code: (swGuard.code as Rejection['code']) ?? 'ROUTE_SWITCH_LOCKED',
+        cellId: swGuard.cellId,
+        message: swGuard.message ?? '道岔被进路联锁锁定',
+      });
     }
     const occupants = s.vehicles.filter((v) => v.cellId === cell.id);
     if (occupants.length > 0) {
@@ -453,13 +504,17 @@ export function dispatch(level: Level, prev: GameState, action: Action): Dispatc
     const vb = s.vehicles.find((v) => v.id === action.b)!;
     const graph = buildChainGraph(s.vehicles, s.links);
     const merged = graph.chainOf.get(action.a);
+    // 挂接改变车串身份：涉及车串的既有进路全部进入待重核，不自动给合并后整串放行
+    markRecheckOnCouple(s, action.a, action.b, seq);
+    const recheckCount = s.routeGrants.filter((g) => g.recheck?.sinceSeq === seq).length;
     pushLog(s, {
       seq,
       ok: true,
       action: actLabel,
       message:
         `挂接成功：${va.label} 与 ${vb.label} 由连接 ${check.link.id} 相连；` +
-        `合并后车列共 ${merged?.ids.length ?? 2} 节（连接出生序号 #${seq}，可在日志中归因堵路）`,
+        `合并后车列共 ${merged?.ids.length ?? 2} 节（连接出生序号 #${seq}，可在日志中归因堵路）` +
+        (recheckCount ? `；${recheckCount} 条进路因车串身份变化进入待重核，须重新申请` : ''),
     });
     finishWin(level, s, seq);
     return { state: s, ok: true };
@@ -484,6 +539,9 @@ export function dispatch(level: Level, prev: GameState, action: Action): Dispatc
   const otherCount = locoSide
     ? (locoSide.id === link.a ? graph.chainOf.get(link.b)?.ids.length ?? 0 : graph.chainOf.get(link.a)?.ids.length ?? 0)
     : 0;
+  // 脱钩改变车串身份：机车侧进路待重核；分离出的无机车货车链不自动获得通行权，其授权撤销放锁
+  const revokedRoutes = handleUncouple(s, link.a, link.b, seq);
+  const recheckCount = s.routeGrants.filter((g) => g.recheck?.sinceSeq === seq).length;
   s.lastMove = null;
   s.lastError = null;
   pushLog(s, {
@@ -494,8 +552,95 @@ export function dispatch(level: Level, prev: GameState, action: Action): Dispatc
       `脱钩成功：断开 ${la?.label ?? link.a}—${lb?.label ?? link.b}（连接 ${link.id}）。` +
       (locoSide
         ? `机车 ${locoSide.label} 一侧保持可动，另一侧 ${otherCount} 节车辆原位静止`
-        : '两侧均为静止货车链，原位保持'),
+        : '两侧均为静止货车链，原位保持') +
+      (recheckCount ? `；${recheckCount} 条进路进入待重核，须重新申请` : '') +
+      (revokedRoutes.length ? `；分离车串的 ${revokedRoutes.length} 条进路授权已撤销并放锁（无机车不得通行）` : ''),
   });
   finishWin(level, s, seq);
+  return { state: s, ok: true };
+}
+
+// ---------------- 进路联锁派发 ----------------
+
+/** 进路申请：原子校验通过才同时设岔、建锁、授予指定车串通行；失败不留半条锁 */
+function dispatchRouteRequest(
+  level: Level,
+  s: GameState,
+  seq: number,
+  action: Extract<Action, { type: 'routeRequest' }>,
+  reject: (e: {
+    code: Rejection['code'];
+    message: string;
+    cellId?: string;
+    vehicleId?: string;
+    detail?: Record<string, unknown>;
+  }) => DispatchResult,
+): DispatchResult {
+  const plan = planRouteRequest(s, level, action.routeId, action.vehicleId, action.release);
+  if (!plan.ok) {
+    return reject({
+      code: plan.code,
+      cellId: plan.cellId,
+      vehicleId: plan.vehicleId,
+      message: plan.message,
+      detail: plan.blockers ? { blockers: plan.blockers } : undefined,
+    });
+  }
+
+  // 原子提交：先取代可能存在的待重核旧授权，再一次性扳岔、建授权
+  const priorIdx = s.routeGrants.findIndex((g) => g.routeId === action.routeId);
+  if (priorIdx >= 0) s.routeGrants.splice(priorIdx, 1);
+  for (const sw of plan.switchesToSet) {
+    sw.cell.choice = sw.choice;
+  }
+  s.routeReceiptSeq += 1;
+  plan.grant.grantedSeq = s.routeReceiptSeq;
+  s.routeGrants.push(plan.grant);
+  s.lastMove = null;
+  s.lastError = null;
+
+  pushLog(s, {
+    seq,
+    ok: true,
+    action: actionLabel(action),
+    message:
+      `进路 ${plan.spec.name} 原子申请成功（回执 #${plan.grant.grantedSeq}）：同时扳定 ${plan.switchesToSet.length} 个道岔、` +
+      `锁定 ${plan.grant.resources.length} 个冲突资源、授予车串 ${plan.chain.vehicles.map((v) => v.label).join('→')} 通行；` +
+      `释放协议：${action.release === 'whole' ? '整路锁到列车完全离开' : '按尾车清出分段释放（以整串最后一车为准）'}`,
+  });
+  return { state: s, ok: true };
+}
+
+/** 进路取消：未进入直接释放；已进入仅停止推进，锁保持至清出或受控重新安排 */
+function dispatchRouteCancel(
+  s: GameState,
+  seq: number,
+  action: Extract<Action, { type: 'routeCancel' }>,
+  reject: (e: {
+    code: Rejection['code'];
+    message: string;
+    cellId?: string;
+    vehicleId?: string;
+    detail?: Record<string, unknown>;
+  }) => DispatchResult,
+): DispatchResult {
+  const grant = s.routeGrants.find((g) => g.routeId === action.routeId);
+  if (!grant) {
+    return reject({
+      code: 'ROUTE_NOT_FOUND',
+      message: `进路 ${action.routeId} 当前没有有效授权，取消无效（旧回执在授权撤销后不再有效）`,
+    });
+  }
+  const { removed } = cancelGrant(s, action.routeId);
+  s.lastMove = null;
+  s.lastError = null;
+  pushLog(s, {
+    seq,
+    ok: true,
+    action: actionLabel(action),
+    message: removed
+      ? `进路 ${grant.name} 尚未进入：取消即释放全部资源锁与道岔锁，回执 #${grant.grantedSeq} 作废`
+      : `进路 ${grant.name} 车串已进入：取消仅停止继续推进，资源锁保持至车辆清出或受控重新申请；回执 #${grant.grantedSeq} 暂停`,
+  });
   return { state: s, ok: true };
 }

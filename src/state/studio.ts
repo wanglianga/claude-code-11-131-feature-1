@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Action, ColorId, Dir, GameState, Level } from '../engine/types';
-import { createGame, dispatch } from '../engine/engine';
+import { Action, ColorId, Dir, GameState, Level, RouteReleaseMode } from '../engine/types';
+import { createGame, dispatch, ensureRouteState } from '../engine/engine';
 import { evaluateGoals, Evaluation } from '../engine/goals';
 import { BUILTIN_LEVELS, createBlankLevel } from '../engine/seed';
 import * as idb from '../db/idb';
@@ -289,7 +289,8 @@ export function useStudio() {
       }
       demoToken.current += 1;
       setDemoRunning(false);
-      setPlay(s);
+      // 兼容旧版本存档：补齐进路联锁运行态字段
+      setPlay(ensureRouteState(s));
       setPlayPast([]);
       setPlayFuture([]);
       pushToast('ok', `已恢复 ${doc.name} 的试玩存档（第 ${s.seq} 步）。`);
@@ -297,6 +298,25 @@ export function useStudio() {
       pushToast('error', `读取存档失败：${e instanceof Error ? e.message : String(e)}`);
     }
   }, [doc, pushToast]);
+
+  // ---------------- 进路联锁 ----------------
+
+  const requestRoute = useCallback(
+    (routeId: string, release: RouteReleaseMode): boolean => {
+      const anchor = selection.kind === 'vehicle' ? selection.id : play.vehicles.find((v) => v.kind === 'loco')?.id;
+      if (!anchor) {
+        pushToast('error', '请先选择一台机车（或其所在车串）再申请进路。');
+        return false;
+      }
+      return runAction({ type: 'routeRequest', routeId, vehicleId: anchor, release });
+    },
+    [selection, play, runAction, pushToast],
+  );
+
+  const cancelRoute = useCallback(
+    (routeId: string): boolean => runAction({ type: 'routeCancel', routeId }),
+    [runAction],
+  );
 
   // ---------------- 编辑器历史与提交 ----------------
 
@@ -600,6 +620,7 @@ export function useStudio() {
     savePlaySession, loadPlaySession,
     startCoupleMode, startUnlinkMode, cancelInteraction,
     playClickVehicle, playClickLink, playClickCell,
+    requestRoute, cancelRoute,
     // editor
     commitDraft, patchDraft, undoEdit, redoEdit,
     editorPaintAt, editorClickCell, editorClickVehicle, editorPlaceVehicleAt,

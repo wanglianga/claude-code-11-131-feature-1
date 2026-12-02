@@ -4,6 +4,7 @@ import { buildChainGraph } from '../engine/chains';
 import { planMove } from '../engine/engine';
 import { cellById, activeBranch } from '../engine/grid';
 import { COLORS, DIR_LABEL } from '../engine/types';
+import { RoutePanel } from './RoutePanel';
 
 function MoveEndCard({ s, end }: { s: Studio; end: 'head' | 'tail' }) {
   const selId = s.selection.kind === 'vehicle' ? s.selection.id : null;
@@ -139,6 +140,9 @@ export function PlayPanel({ s }: { s: Studio }) {
         </div>
         <div className="muted small">快捷键：H 向首端推进 · T 向尾端推进 · Ctrl/⌘+Z 撤销 · Ctrl/⌘+Shift+Z 重做 · Esc 取消。</div>
       </section>
+
+      {/* 进路联锁 */}
+      <RoutePanel s={s} />
 
       {/* 道岔状态 */}
       <section className="card">
